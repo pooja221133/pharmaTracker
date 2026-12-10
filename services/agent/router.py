@@ -11,6 +11,7 @@ class RouteType(str, Enum):
 
 # Keyword sets for deterministic routing (order = priority)
 _GREETING_TOKENS = {"hello", "hi", "hey", "help", "thanks", "thank", "bye", "goodbye", "howdy"}
+_MAX_GREETING_TOKENS = 4
 
 _INTAKE_PHRASES = [
     "new report", "submit report", "create report", "log report",
@@ -33,7 +34,7 @@ def route(query: str) -> RouteType:
     tokens = set(re.findall(r"\b\w+\b", q))
 
     # 1 — Greeting / direct
-    if tokens & _GREETING_TOKENS and len(tokens) <= 4:
+    if tokens & _GREETING_TOKENS and len(tokens) <= _MAX_GREETING_TOKENS:
         return RouteType.DIRECT
 
     # 2 — Intake

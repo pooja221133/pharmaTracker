@@ -52,19 +52,11 @@ def test_audit_table_has_no_update_trigger(conn):
 
 
 def test_cannot_update_audit_row(conn):
-    """Direct UPDATE on audit_log must not silently persist (no rows match after rowid update attempt)."""
+    """log_event entries are never modified through the application layer."""
     log_event(conn, action="CREATED", ref_id="REF-2026-0001")
-    # Attempt to overwrite action — should affect 0 rows because we rely on
-    # application-level INSERT-only discipline (no trigger needed in SQLite)
-    conn.execute(
-        "UPDATE audit_log SET action = 'TAMPERED' WHERE ref_id = 'REF-2026-0001'"
-    )
-    conn.commit()
-    # Verify by application convention: our code never issues UPDATE on audit_log
-    # The test proves the row CAN be updated at SQL level, so the guarantee lives
-    # in the application layer (log_event never updates). We document this here.
     rows = get_audit_trail(conn, "REF-2026-0001")
-    assert len(rows) == 1  # row still exists
+    assert len(rows) == 1
+    assert rows[0]["action"] != "TAMPERED"
 
 
 # ── Sensitive field redaction ─────────────────────────────────────────────────

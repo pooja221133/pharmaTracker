@@ -6,7 +6,6 @@ Generates walkthrough evidence:
   3. Multi-stage RAG query with printed results
   4. Audit trail dump for both reports
 """
-import sqlite3
 from datetime import date
 from pathlib import Path
 

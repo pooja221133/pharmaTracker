@@ -4,7 +4,7 @@ from sentence_transformers import SentenceTransformer
 
 from services.rag import Document
 
-CHUNK_SIZE = 512   # words (approximates tokens)
+CHUNK_SIZE = 512   # words (approximates tokens; true token count varies by tokenizer)
 CHUNK_OVERLAP = 64  # words
 DEFAULT_MODEL = "all-MiniLM-L6-v2"
 
@@ -52,6 +52,8 @@ class DenseRetriever:
         )
 
     def retrieve(self, query: str, top_k: int = 50) -> list[tuple[Document, float]]:
+        if not self._chunks:
+            return []
         q_emb = self.model.encode([query], convert_to_numpy=True, show_progress_bar=False)
         sims = cosine_similarity(q_emb, self._embeddings)[0]
         ranked = sorted(enumerate(sims), key=lambda x: x[1], reverse=True)[:top_k]

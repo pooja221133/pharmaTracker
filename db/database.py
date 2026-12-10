@@ -81,7 +81,7 @@ def list_reports(
     conn: sqlite3.Connection,
     status_filter: Optional[str] = None,
     type_filter: Optional[str] = None,
-) -> list:
+) -> list[sqlite3.Row]:
     query = "SELECT * FROM reports WHERE 1=1"
     params: list = []
     if status_filter:

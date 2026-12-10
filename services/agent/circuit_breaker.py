@@ -20,6 +20,7 @@ class CircuitBreaker:
         if sig == self._last_sig:
             self._consecutive += 1
         else:
+            # Different signature resets streak to 1 (not 0); this call counts as the first failure.
             self._consecutive = 1
             self._last_sig = sig
 

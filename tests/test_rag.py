@@ -247,3 +247,13 @@ def test_crossencoder_empty_candidates():
     results = reranker.rerank("query", [])
     assert results == []
     mock_ce.predict.assert_not_called()
+
+
+# ── Dense retriever: empty corpus ─────────────────────────────────────────────
+
+def test_dense_empty_corpus():
+    mock = MagicMock()
+    mock.encode.return_value = np.zeros((0, 2), dtype=float)
+    retriever = DenseRetriever([], model=mock)
+    results = retriever.retrieve("any query", top_k=5)
+    assert results == []

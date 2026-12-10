@@ -1,5 +1,6 @@
 import streamlit as st
 from datetime import date
+from typing import TypedDict
 
 import pandas as pd
 
@@ -20,6 +21,38 @@ DISCLAIMER = (
     "It does not assess causality, recommend treatment, determine reportability, "
     "or replace any pharmacovigilance system."
 )
+
+
+class _AgentResult(TypedDict):
+    route: str
+    thought: str
+    action: str
+    observation: str
+    response: str
+    error: "str | None"
+
+
+def _build_rag_corpus() -> list:
+    """Build document corpus from SOPs + all reports in DB."""
+    from services.rag import Document, SOP_DOCUMENTS
+    conn = get_connection()
+    try:
+        rows = list_reports(conn)
+    finally:
+        conn.close()
+    return list(SOP_DOCUMENTS) + [
+        Document(
+            doc_id=r["ref_id"],
+            text=(
+                f"Reference: {r['ref_id']}. Type: {r['report_type']}. "
+                f"Product: {r['product_name']}. Batch: {r['batch_id']}. "
+                f"Status: {r['status']}. Received: {r['date_received']}."
+            ),
+            source="report",
+        )
+        for r in rows
+    ]
+
 
 # ── Sidebar navigation ────────────────────────────────────────────────────────
 st.sidebar.title("Navigation")
@@ -103,30 +136,32 @@ elif page == "New Report":
         else:
             try:
                 conn = get_connection()
-                ref_id = generate_reference(date_received.year, conn)
+                try:
+                    ref_id = generate_reference(date_received.year, conn)
 
-                payload = dict(
-                    ref_id=ref_id,
-                    report_type=report_type,
-                    product_name=product_name,
-                    batch_id=batch_id,
-                    date_received=date_received,
-                    reporter_type=reporter_type,
-                    description=description,
-                )
-
-                if ae_section:
-                    report = AdverseEventReport(
-                        **payload,
-                        event_description=event_description,
-                        event_onset_date=event_onset_date,
+                    payload = dict(
+                        ref_id=ref_id,
+                        report_type=report_type,
+                        product_name=product_name,
+                        batch_id=batch_id,
+                        date_received=date_received,
+                        reporter_type=reporter_type,
+                        description=description,
                     )
-                else:
-                    report = BaseReport(**payload)
 
-                insert_report(conn, report)
-                log_event(conn, action="CREATED", ref_id=ref_id)
-                conn.close()
+                    if ae_section:
+                        report = AdverseEventReport(
+                            **payload,
+                            event_description=event_description,
+                            event_onset_date=event_onset_date,
+                        )
+                    else:
+                        report = BaseReport(**payload)
+
+                    insert_report(conn, report)
+                    log_event(conn, action="CREATED", ref_id=ref_id)
+                finally:
+                    conn.close()
 
                 st.success(f"Report saved. Reference ID: **{report.ref_id}**")
                 with st.expander("View saved record"):
@@ -144,118 +179,118 @@ elif page == "Dashboard":
     st.title("Report Dashboard")
 
     conn = get_connection()
+    try:
+        # ── Filters ──
+        col_f1, col_f2 = st.columns(2)
+        with col_f1:
+            status_filter = st.selectbox(
+                "Filter by Status",
+                ["All", "New", "In Review", "Closed"],
+            )
+        with col_f2:
+            type_filter = st.selectbox(
+                "Filter by Report Type",
+                ["All"] + [rt.value for rt in ReportType],
+            )
 
-    # ── Filters ──
-    col_f1, col_f2 = st.columns(2)
-    with col_f1:
-        status_filter = st.selectbox(
-            "Filter by Status",
-            ["All", "New", "In Review", "Closed"],
-        )
-    with col_f2:
-        type_filter = st.selectbox(
-            "Filter by Report Type",
-            ["All"] + [rt.value for rt in ReportType],
-        )
+        sf = None if status_filter == "All" else status_filter
+        tf = None if type_filter == "All" else type_filter
 
-    sf = None if status_filter == "All" else status_filter
-    tf = None if type_filter == "All" else type_filter
+        all_reports = list_reports(conn)
+        filtered = list_reports(conn, status_filter=sf, type_filter=tf)
 
-    all_reports = list_reports(conn)
-    filtered = list_reports(conn, status_filter=sf, type_filter=tf)
+        # ── Metrics ──
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Total", len(all_reports))
+        m2.metric("New", sum(1 for r in all_reports if r["status"] == "New"))
+        m3.metric("In Review", sum(1 for r in all_reports if r["status"] == "In Review"))
+        m4.metric("Closed", sum(1 for r in all_reports if r["status"] == "Closed"))
 
-    # ── Metrics ──
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Total", len(all_reports))
-    m2.metric("New", sum(1 for r in all_reports if r["status"] == "New"))
-    m3.metric("In Review", sum(1 for r in all_reports if r["status"] == "In Review"))
-    m4.metric("Closed", sum(1 for r in all_reports if r["status"] == "Closed"))
-
-    # ── Table ──
-    DISPLAY_COLS = ["ref_id", "report_type", "product_name", "batch_id",
-                    "date_received", "status", "created_at"]
-    if filtered:
-        df = pd.DataFrame([dict(r) for r in filtered])[DISPLAY_COLS]
-        st.dataframe(df, use_container_width=True, hide_index=True)
-    else:
-        st.info("No reports match the current filters.")
-
-    # ── Status Transition ──
-    st.divider()
-    st.subheader("Status Transition")
-
-    active = [r for r in all_reports if r["status"] != "Closed"]
-    if not active:
-        st.info("All reports are closed — no transitions available.")
-    else:
-        ref_options = [r["ref_id"] for r in active]
-        selected_ref = st.selectbox("Select report to manage", ref_options)
-        row = get_report_by_ref(conn, selected_ref)
-        current = row["status"]
-        next_st = next_status(current)
-
-        st.write(f"Current status: **{current}**")
-
-        if next_st is None:
-            st.info("This report is in a terminal state.")
+        # ── Table ──
+        DISPLAY_COLS = ["ref_id", "report_type", "product_name", "batch_id",
+                        "date_received", "status", "created_at"]
+        if filtered:
+            df = pd.DataFrame([dict(r) for r in filtered])[DISPLAY_COLS]
+            st.dataframe(df, use_container_width=True, hide_index=True)
         else:
-            st.write(f"Next valid transition: **{current} → {next_st}**")
+            st.info("No reports match the current filters.")
 
-            hitl_approved = False
-            if next_st == "Closed":
-                st.warning(
-                    "Closing a report requires HITL compliance approval. "
-                    "Check the box below to confirm before proceeding."
-                )
-                hitl_approved = st.checkbox(
-                    "I confirm HITL compliance approval for closing this report."
-                )
+        # ── Status Transition ──
+        st.divider()
+        st.subheader("Status Transition")
 
-            btn_disabled = (next_st == "Closed" and not hitl_approved)
-            if st.button(
-                f"Transition to '{next_st}'",
-                disabled=btn_disabled,
-                type="primary",
-            ):
-                try:
-                    transition_status(current, next_st, hitl_approved=hitl_approved)
-                    update_status(conn, selected_ref, next_st)
-                    log_event(
-                        conn, action="STATUS_CHANGE", ref_id=selected_ref,
-                        field_changed="status",
-                        old_value=current, new_value=next_st,
+        active = [r for r in all_reports if r["status"] != "Closed"]
+        if not active:
+            st.info("All reports are closed — no transitions available.")
+        else:
+            ref_options = [r["ref_id"] for r in active]
+            selected_ref = st.selectbox("Select report to manage", ref_options)
+            row = get_report_by_ref(conn, selected_ref)
+            current = row["status"]
+            next_st = next_status(current)
+
+            st.write(f"Current status: **{current}**")
+
+            if next_st is None:
+                st.info("This report is in a terminal state.")
+            else:
+                st.write(f"Next valid transition: **{current} → {next_st}**")
+
+                hitl_approved = False
+                if next_st == "Closed":
+                    st.warning(
+                        "Closing a report requires HITL compliance approval. "
+                        "Check the box below to confirm before proceeding."
                     )
-                    if hitl_approved:
-                        log_event(conn, action="HITL_APPROVED", ref_id=selected_ref)
-                    st.success(f"**{selected_ref}** transitioned to **{next_st}**.")
-                    st.rerun()
-                except WorkflowError as exc:
-                    st.error(str(exc))
+                    hitl_approved = st.checkbox(
+                        "I confirm HITL compliance approval for closing this report."
+                    )
 
-    # ── Audit Trail ──
-    st.divider()
-    st.subheader("Audit Trail")
-    audit_ref = st.selectbox(
-        "View audit trail for",
-        [r["ref_id"] for r in all_reports],
-        key="audit_select",
-    )
-    if audit_ref:
-        trail = get_audit_trail(conn, audit_ref)
-        if trail:
-            audit_df = pd.DataFrame([dict(t) for t in trail])[
-                ["timestamp", "action", "ref_id", "field_changed", "old_value", "new_value"]
-            ]
-            st.dataframe(audit_df, use_container_width=True, hide_index=True)
-        else:
-            st.info("No audit entries yet for this report.")
+                btn_disabled = (next_st == "Closed" and not hitl_approved)
+                if st.button(
+                    f"Transition to '{next_st}'",
+                    disabled=btn_disabled,
+                    type="primary",
+                ):
+                    try:
+                        transition_status(current, next_st, hitl_approved=hitl_approved)
+                        update_status(conn, selected_ref, next_st)
+                        log_event(
+                            conn, action="STATUS_CHANGE", ref_id=selected_ref,
+                            field_changed="status",
+                            old_value=current, new_value=next_st,
+                        )
+                        if hitl_approved:
+                            log_event(conn, action="HITL_APPROVED", ref_id=selected_ref)
+                        st.success(f"**{selected_ref}** transitioned to **{next_st}**.")
+                        st.rerun()
+                    except WorkflowError as exc:
+                        st.error(str(exc))
 
-    conn.close()
+        # ── Audit Trail ──
+        st.divider()
+        st.subheader("Audit Trail")
+        audit_ref = st.selectbox(
+            "View audit trail for",
+            [r["ref_id"] for r in all_reports],
+            key="audit_select",
+        )
+        if audit_ref:
+            trail = get_audit_trail(conn, audit_ref)
+            if trail:
+                audit_df = pd.DataFrame([dict(t) for t in trail])[
+                    ["timestamp", "action", "ref_id", "field_changed", "old_value", "new_value"]
+                ]
+                st.dataframe(audit_df, use_container_width=True, hide_index=True)
+            else:
+                st.info("No audit entries yet for this report.")
+
+    finally:
+        conn.close()
 
 # ── RAG Query ─────────────────────────────────────────────────────────────────
 elif page == "RAG Query":
     from sentence_transformers import SentenceTransformer, CrossEncoder
-    from services.rag import Document, SOP_DOCUMENTS
     from services.rag.bm25_retriever import BM25Retriever
     from services.rag.dense_retriever import DenseRetriever
     from services.rag.rrf import reciprocal_rank_fusion
@@ -274,25 +309,6 @@ elif page == "RAG Query":
     def _load_crossencoder():
         return CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
 
-    def _build_corpus() -> list[Document]:
-        conn = get_connection()
-        rows = list_reports(conn)
-        conn.close()
-        report_docs = []
-        for r in rows:
-            text = (
-                f"Reference: {r['ref_id']}. "
-                f"Type: {r['report_type']}. "
-                f"Product: {r['product_name']}. "
-                f"Batch: {r['batch_id']}. "
-                f"Status: {r['status']}. "
-                f"Received: {r['date_received']}."
-            )
-            report_docs.append(
-                Document(doc_id=r["ref_id"], text=text, source="report")
-            )
-        return SOP_DOCUMENTS + report_docs
-
     query = st.text_input(
         "Enter your query",
         placeholder="e.g. What are the steps for handling a suspected anaphylaxis report?",
@@ -300,7 +316,7 @@ elif page == "RAG Query":
     run = st.button("Run Query", type="primary", disabled=not query.strip())
 
     if run and query.strip():
-        corpus = _build_corpus()
+        corpus = _build_rag_corpus()
         if not corpus:
             st.warning("No documents in corpus yet. Save some reports first.")
         else:
@@ -352,7 +368,6 @@ elif page == "Agent":
     from services.agent.memory import ShortTermMemory, LongTermMemory
     from services.agent.circuit_breaker import CircuitBreaker
     from services.agent.tools import SubmitIntakeReportArgs, UpdateStatusArgs
-    from services.rag import Document, SOP_DOCUMENTS
     from services.rag.bm25_retriever import BM25Retriever
     from services.rag.dense_retriever import DenseRetriever
     from services.rag.rrf import reciprocal_rank_fusion
@@ -392,23 +407,8 @@ elif page == "Agent":
     def _agent_crossencoder():
         return CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
 
-    def _rag_corpus() -> list[Document]:
-        conn = get_connection()
-        rows = list_reports(conn)
-        conn.close()
-        docs = list(SOP_DOCUMENTS)
-        for r in rows:
-            docs.append(Document(
-                doc_id=r["ref_id"],
-                text=(f"Ref: {r['ref_id']}. Type: {r['report_type']}. "
-                      f"Product: {r['product_name']}. Batch: {r['batch_id']}. "
-                      f"Status: {r['status']}."),
-                source="report",
-            ))
-        return docs
-
     def _run_rag(query: str) -> str:
-        corpus = _rag_corpus()
+        corpus = _build_rag_corpus()
         bi = _agent_biencoder()
         ce = _agent_crossencoder()
         bm25_r = BM25Retriever(corpus).retrieve(query, top_k=50)
@@ -421,8 +421,8 @@ elif page == "Agent":
                  for i, (doc, s) in enumerate(final)]
         return "\n\n".join(lines)
 
-    def _handle_message(query: str) -> dict:
-        """Execute one agent turn. Returns trace + response dict."""
+    def _handle_message(query: str) -> _AgentResult:
+        """Execute one agent turn. Returns ReAct trace + response."""
         route_type = route(query)
 
         # ── Route 1: Direct ──
@@ -445,7 +445,6 @@ elif page == "Agent":
         if route_type == RouteType.INTAKE:
             thought = "User wants to submit a new report. Direct to intake form page."
             action = "INTAKE_FORM_TOOL"
-            # Try to parse a batch_id from the message for auto-repair demo
             batch_match = _re.search(r"\b[Ll][Oo][Tt]-?\d+\b", query)
             if batch_match:
                 raw_batch = batch_match.group(0)
@@ -503,31 +502,48 @@ elif page == "Agent":
 
             # Execute transition
             conn = get_connection()
-            ltm = LongTermMemory(conn)
-            row = ltm.get_report(args.ref_id)
-            if not row:
-                observation = f"Report {args.ref_id} not found."
-                cb.record_failure("update_status", f"{args.ref_id}:{args.new_status}")
-                conn.close()
-                st.session_state.stm.add_step(thought, action, observation)
-                return {"route": route_type, "thought": thought, "action": action,
-                        "observation": observation, "response": observation, "error": observation}
-            current = row["status"]
             try:
-                from services.workflow import transition_status, WorkflowError
-                transition_status(current, args.new_status)
-                update_status(conn, args.ref_id, args.new_status)
-                log_event(conn, action="STATUS_CHANGE", ref_id=args.ref_id,
-                          field_changed="status", old_value=current, new_value=args.new_status)
+                ltm = LongTermMemory(conn)
+                row = ltm.get_report(args.ref_id)
+                if not row:
+                    observation = f"Report {args.ref_id} not found."
+                    cb.record_failure("update_status", f"{args.ref_id}:{args.new_status}")
+                    st.session_state.stm.add_step(thought, action, observation)
+                    return {"route": route_type, "thought": thought, "action": action,
+                            "observation": observation, "response": observation, "error": observation}
+                current = row["status"]
+
+                # HITL gate: closing requires explicit confirmation keyword in the message
+                hitl_approved = False
+                if args.new_status == "Closed":
+                    hitl_approved = any(kw in q_low for kw in ("confirm", "hitl", "approve"))
+                    if not hitl_approved:
+                        observation = (
+                            "HITL gate: Closing a report requires explicit confirmation. "
+                            "Re-send with 'HITL approved' or 'confirm close' in your message."
+                        )
+                        cb.record_success()
+                        st.session_state.stm.add_step(thought, action, observation)
+                        return {"route": route_type, "thought": thought, "action": action,
+                                "observation": observation,
+                                "response": f"⚠️ {observation}", "error": None}
+
+                try:
+                    transition_status(current, args.new_status, hitl_approved=hitl_approved)
+                    update_status(conn, args.ref_id, args.new_status)
+                    log_event(conn, action="STATUS_CHANGE", ref_id=args.ref_id,
+                              field_changed="status", old_value=current, new_value=args.new_status)
+                    if hitl_approved:
+                        log_event(conn, action="HITL_APPROVED", ref_id=args.ref_id)
+                    observation = f"Transitioned {args.ref_id}: {current} → {args.new_status}."
+                    cb.record_success()
+                    response = f"✅ {observation}"
+                except WorkflowError as exc:
+                    observation = str(exc)
+                    cb.record_failure("update_status", f"{args.ref_id}:{args.new_status}")
+                    response = f"❌ {observation}"
+            finally:
                 conn.close()
-                observation = f"Transitioned {args.ref_id}: {current} → {args.new_status}."
-                cb.record_success()
-                response = f"✅ {observation}"
-            except WorkflowError as exc:
-                conn.close()
-                observation = str(exc)
-                cb.record_failure("update_status", f"{args.ref_id}:{args.new_status}")
-                response = f"❌ {observation}"
             st.session_state.stm.add_step(thought, action, observation)
             return {"route": route_type, "thought": thought, "action": action,
                     "observation": observation, "response": response, "error": None}

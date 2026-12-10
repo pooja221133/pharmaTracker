@@ -108,6 +108,20 @@ def test_router(query, expected):
     assert route(query) == expected
 
 
+def test_router_greeting_exceeds_token_limit():
+    # 6 tokens: greeting keyword present but len > _MAX_GREETING_TOKENS=4 → not DIRECT
+    assert route("hello can you help me today") != RouteType.DIRECT
+
+
+def test_router_empty_string():
+    assert route("") == RouteType.RAG
+
+
+def test_router_intake_takes_priority_over_status():
+    # Both "new report" (INTAKE phrase) and REF + status value present — INTAKE wins
+    assert route("new report for REF-2026-0001 in review") == RouteType.INTAKE
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # Tool Schemas
 # ══════════════════════════════════════════════════════════════════════════════
