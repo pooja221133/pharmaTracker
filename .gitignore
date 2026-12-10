@@ -1,0 +1,21 @@
+# Virtual environment
+.venv/
+
+# SQLite databases
+data/
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Pytest cache
+.pytest_cache/
+
+# Governance hook runtime log (operational, not source)
+.claude/audit_hook.log
+
+# OS files
+.DS_Store
+Thumbs.db
